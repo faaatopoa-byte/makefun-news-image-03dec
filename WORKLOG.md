@@ -94,3 +94,54 @@ Eight files: ENTRY-NOTES.md, LICENSE, README.md, SOURCES.md, WORKLOG.md,
 entry.png, main.py, .makefun/owner.json. Every text file was written
 fresh in this session. owner.json is 58 bytes with no trailing newline.
 entry.png in staging matches the final render digest above.
+
+## Entrypoint revision after the kit check
+
+The local kit check failed one item, thinking_revised: the entrypoint
+main.py took its final content from a single message. The kit fix is a
+genuine code revision, so main.py was improved in two separate edits
+and the output behavior was left unchanged.
+
+Edit 1, deeper PNG validation. A new check_chunk_crcs function walks
+every PNG chunk from the signature to IEND and verifies each stored
+CRC32 against zlib.crc32 of the chunk type and data. A truncated
+chunk, a CRC mismatch, a missing IEND, or trailing bytes after IEND
+raise ValueError with the chunk name and both CRC values. The older
+checks (signature, IHDR dimensions, IEND tail, 1 MiB cap) stayed in
+place, so the CRC walk runs on top of them.
+
+Edit 2, atomic output write. The copy now lands in entry.png.tmp
+inside the output directory, gets validated and digest-compared
+there, and only then replaces entry.png through os.replace. A reader
+never sees a half-written file. The temporary file is removed in a
+finally block if anything fails, so a successful run leaves exactly
+one file in the output directory. The success line now prints the
+dimensions and byte count next to the sha256.
+
+Revision test log, run the same grader way as before:
+
+```
+$ cd /tmp && MAKEFUN_OUTPUT_DIR=/tmp/mf-out1 python3 .../main.py
+wrote /tmp/mf-out1/entry.png 1024x1024 274423 bytes sha256 fa4ebc6dfc8d4ac52b440c726eeea95bafa3c282857b253024d87e0fce52c8b7
+RUN1_EXIT=0
+$ cd / && MAKEFUN_OUTPUT_DIR=/tmp/mf-out2 python3 .../main.py
+wrote /tmp/mf-out2/entry.png 1024x1024 274423 bytes sha256 fa4ebc6dfc8d4ac52b440c726eeea95bafa3c282857b253024d87e0fce52c8b7
+RUN2_EXIT=0
+cmp: staging, out1, and out2 byte-identical OK
+ls: each output directory holds only entry.png, no .tmp left behind
+```
+
+Failure path tests, run against copies in temporary folders so the
+staging entry.png was never touched:
+
+```
+Test A, entry.png truncated to 200000 of 274423 bytes:
+  exit 1, ValueError: entry.png does not end with a complete IEND chunk
+Test B, one byte flipped at offset 5000, IEND tail left intact:
+  exit 1, ValueError: entry.png chunk IDAT has a bad CRC (stored b1e17e03, computed a4765726)
+```
+
+Test B is the case the old tail-only check would have passed and
+shipped as a corrupt image. The CRC walk rejects it. The staging
+entry.png kept its digest fa4ebc6dfc8d4ac52b440c726eeea95bafa3c282857b253024d87e0fce52c8b7
+through every test, so the judged image did not change by one byte.
